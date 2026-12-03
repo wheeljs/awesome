@@ -1,0 +1,11 @@
+# Windows 与 WSL 的 paddle 源不同，本文件按 WSL/Linux + CUDA 12.6 配置。
+# 如果你的驱动只支持 CUDA 11.8，把 cu126 换成 cu118。
+--extra-index-url https://www.paddlepaddle.org.cn/packages/stable/cu126/
+
+paddlepaddle-gpu==3.3.0
+paddleocr>=3.0.0
+openpyxl>=3.1.0
+
+# 说明：paddleocr 依赖 paddlex，而 paddlex 声明的依赖名是 CPU 版 paddlepaddle，
+# 所以直接 `pip install -r requirements.txt` 有可能把 CPU 版一起装进来并覆盖 GPU 版。
+# 推荐改用 ./setup_env.sh，它会先装 OCR 再卸掉 CPU 版、最后重装 GPU 版并校验。

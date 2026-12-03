@@ -1,0 +1,5 @@
+# 本机 core.autocrlf=true，脚本在 WSL 里会被转成 CRLF 导致 shebang 失效，
+# 这里强制这几个文件以 LF 检出。
+*.sh   text eol=lf
+*.py   text eol=lf
+*.txt  text eol=lf

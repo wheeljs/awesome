@@ -1,0 +1,9 @@
+# 运行时产物
+output/
+selftest_output.xlsx
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/

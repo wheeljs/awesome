@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# playlist-scanner 环境安装脚本（WSL / Linux + NVIDIA GPU）
+#
+# 用法：
+#   bash setup_env.sh                 # 默认装 GPU 版 paddle（CUDA 12.6 构建）
+#   NO_GPU=1 bash setup_env.sh        # 只装 CPU 版
+#   PADDLE_CUDA=cu118 bash setup_env.sh
+#
+# 为什么不用 `pip install -r requirements.txt`：
+#   paddleocr 依赖 paddlex，paddlex 声明的依赖名是 CPU 版 paddlepaddle，
+#   pip 只认包名，会把 CPU 版也装进来、覆盖 GPU 版的同名文件，
+#   结果就是「装了 GPU 版却在跑 CPU」。本脚本用「先装 OCR、再卸 CPU 版、
+#   最后重装 GPU 版」的顺序规避，并在结尾做一次真实校验。
+set -euo pipefail
+
+VENV_DIR="${VENV_DIR:-$HOME/venvs/playlist-scanner}"
+PADDLE_CUDA="${PADDLE_CUDA:-cu126}"
+PADDLE_VER="${PADDLE_VER:-3.3.0}"
+PY="${PY:-python3}"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+echo "==> 检查 Python"
+"$PY" --version
+"$PY" -c 'import sys; assert sys.version_info[:2] >= (3, 9), "需要 Python 3.9 及以上"'
+
+echo "==> 检查显卡驱动"
+if command -v nvidia-smi >/dev/null 2>&1; then
+  nvidia-smi --query-gpu=name,driver_version --format=csv,noheader || true
+else
+  echo "⚠️  未找到 nvidia-smi。若确认没有 GPU，请改用：NO_GPU=1 bash setup_env.sh"
+fi
+
+echo "==> 创建虚拟环境：$VENV_DIR"
+mkdir -p "$(dirname "$VENV_DIR")"
+"$PY" -m venv "$VENV_DIR"
+# shellcheck disable=SC1091
+source "$VENV_DIR/bin/activate"
+
+python -m pip install -U pip setuptools wheel
+
+echo "==> 安装 OCR 与 Excel 依赖（这一步会顺带拖入 CPU 版 paddle）"
+pip install "paddleocr>=3.0.0" "openpyxl>=3.1.0"
+
+echo "==> 移除可能被拖入的 CPU 版 paddlepaddle"
+pip uninstall -y paddlepaddle >/dev/null 2>&1 || true
+
+if [ "${NO_GPU:-0}" = "1" ]; then
+  echo "==> 安装 CPU 版 paddle"
+  pip install "paddlepaddle==${PADDLE_VER}" \
+    -i https://www.paddlepaddle.org.cn/packages/stable/cpu/
+else
+  echo "==> 安装 GPU 版 paddle（${PADDLE_CUDA}）"
+  pip install "paddlepaddle-gpu==${PADDLE_VER}" \
+    -i "https://www.paddlepaddle.org.cn/packages/stable/${PADDLE_CUDA}/"
+fi
+
+echo "==> 校验"
+python - <<'PY'
+import paddle
+print("paddle 版本 :", paddle.__version__)
+print("是否 GPU 版 :", paddle.is_compiled_with_cuda())
+if paddle.is_compiled_with_cuda():
+    try:
+        print("可用显卡数 :", paddle.device.cuda.device_count())
+    except Exception as e:
+        print("显卡数量读取失败:", e)
+else:
+    print("⚠️  当前是 CPU 版。若期望 GPU，请检查 PADDLE_CUDA 与驱动是否匹配。")
+PY
+
+cat <<EOF
+
+✅ 安装完成。
+
+使用：
+  source $VENV_DIR/bin/activate
+  cd $HERE
+  python ocr_program.py --input "<图片目录或文件>"
+
+自测（不依赖 GPU / 模型，验证解析链路）：
+  python ocr_program.py --selftest
+EOF
