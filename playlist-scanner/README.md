@@ -17,6 +17,14 @@ bash setup_env.sh
 
 变体：`NO_GPU=1` 装 CPU 版，`PADDLE_CUDA=cu118` 换 CUDA 11.8 构建。
 
+如果手动装过依赖、遇到 `DependencyError: PaddleOCR-VL-1.6 requires additional dependencies`，
+是 `paddlex` 的可选依赖没装，补一条（务必带版本号，别让它顺带升级 paddleocr）：
+
+```bash
+pip install "paddlex[ocr]==$(python -c 'import paddlex; print(paddlex.__version__)')"
+python -c "import paddle; print(paddle.is_compiled_with_cuda())"   # 必须仍是 True
+```
+
 首次运行会下载版面分析模型和 0.9B 的 VLM 权重到 `~/.paddlex`，之后走缓存。
 单张图在 GPU 上大约几秒，比纯 OCR 慢，换来的是版面顺序和长文本的准确率。
 

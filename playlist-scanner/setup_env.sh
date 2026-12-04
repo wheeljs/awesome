@@ -53,6 +53,12 @@ python -m pip install -U pip setuptools wheel
 echo "==> 安装 OCR 与 Excel 依赖（这一步会顺带拖入 CPU 版 paddle）"
 pip install "paddleocr>=3.3.0" "openpyxl>=3.1.0"
 
+echo "==> 补齐 PaddleOCR-VL 需要的附加依赖"
+# 不加这一步，PaddleOCRVL 会抛 DependencyError: 需要 paddlex[ocr]
+PADDLEX_VER="$(python -c 'import paddlex; print(paddlex.__version__)')"
+echo "    当前 paddlex ${PADDLEX_VER}"
+pip install "paddlex[ocr]==${PADDLEX_VER}"
+
 echo "==> 移除可能被拖入的 CPU 版 paddlepaddle"
 pip uninstall -y paddlepaddle >/dev/null 2>&1 || true
 
