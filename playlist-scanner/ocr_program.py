@@ -15,6 +15,7 @@ import re
 import subprocess
 import sys
 from datetime import datetime
+from html.parser import HTMLParser
 from pathlib import Path
 
 TARGETS = {"高峰", "栾云平"}          # 精确匹配，「高筱贝」「高玉凯」自然落不进来
@@ -37,6 +38,9 @@ SEQ_RE = re.compile(r"^\s*\d{1,2}\s*[.、]")               # 行首序号「6.�
 SPLIT_SEQ = re.compile(r"(?=\d{1,2}\s*[.、])")            # 整块被缩成一行时按序号补切
 ACTOR_SEP = re.compile(r"[、，,/／]")
 SPACE_RE = re.compile(r"\s+")
+TAG_RE = re.compile(r"<[^>]+>")
+BR_RE = re.compile(r"<br\s*/?>", re.I)
+MD_SEP_RE = re.compile(r":?-{2,}:?")
 
 HEADERS = ["日期", "逗哏", "捧哏", "泥缝", "节目", "备注", "是否已有", "剧场", "", "自动生成的名称"]
 WIDTHS = [11, 9, 9, 10, 16, 6, 9, 9, 8, 24]
@@ -47,20 +51,87 @@ WIDTHS = [11, 9, 9, 10, 16, 6, 9, 9, 8, 24]
 # --------------------------------------------------------------------------- #
 
 
-def read_lines(pipeline, image_path):
-    """识别一张图，返回按阅读顺序排好的文本行。"""
+class _Grid(HTMLParser):
+    """把一个 block_content 里的 HTML 表格拉成 行×单元格 的文本网格。"""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.rows = []
+        self._open = False
+        self._buf = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "tr":
+            self.rows.append([])
+        elif tag in ("td", "th"):
+            if not self.rows:
+                self.rows.append([])
+            self._open, self._buf = True, []
+        elif tag in ("br", "p", "div") and self._open:
+            self._buf.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in ("td", "th") and self._open:
+            self.rows[-1].append("".join(self._buf))
+            self._open = False
+
+    def handle_data(self, data):
+        if self._open:
+            self._buf.append(data)
+
+
+def table_rows(content):
+    """表格块 -> 行×单元格 的文本网格；兼容 HTML 表格和 Markdown 表格。"""
+    if "<td" in content.lower() or "<th" in content.lower():
+        grid = _Grid()
+        grid.feed(content)
+        return grid.rows
+
+    rows = []
+    for line in content.splitlines():
+        line = line.strip()
+        if not line.startswith("|"):
+            continue
+        cells = [cell.strip() for cell in line.strip("|").split("|")]
+        if not all(MD_SEP_RE.fullmatch(cell) for cell in cells):    # 跳过 |---|---| 分隔行
+            rows.append(cells)
+    return rows
+
+
+def clean_lines(text):
+    """一段文本 -> 若干行：先断行，再按行首序号补切，最后去标签和空格。"""
+    text = TAG_RE.sub("", BR_RE.sub("\n", text))
+    lines = []
+    for raw in text.split("\n"):
+        lines += [part.strip() for part in SPLIT_SEQ.split(raw) if part.strip()]
+    return [SPACE_RE.sub("", line) for line in lines]
+
+
+def read_streams(pipeline, image_path):
+    """识别一张图，返回若干条「栏」的文本行。
+
+    VLM 会把左右两栏放进同一个 HTML 表格，一条 <tr> = 一条视觉行、左右各一个 <td>，
+    所以按单元格下标翻转：同一列的内容连成一条流，日期就不会串到对面栏去。
+    """
     output = pipeline.predict(str(image_path))
     if not output:
         raise RuntimeError(f"没有解析出内容：{image_path}")
 
-    lines = []
+    columns, plain = [], []
     for block in output[0].json["res"]["parsing_res_list"]:
         if block["block_label"] in SKIP_LABELS:
             continue
-        for raw in block["block_content"].splitlines():
-            # VLM 偶尔把整段压成一行，这里按行首序号再切一次
-            lines += [part.strip() for part in SPLIT_SEQ.split(raw) if part.strip()]
-    return [SPACE_RE.sub("", line) for line in lines]     # OCR 常在「高 峰」中间插空格
+        content = block["block_content"]
+        rows = table_rows(content)
+        if not rows:
+            plain.append(clean_lines(content))          # 非表格块（标题等）各自成一条流
+            continue
+        for row in rows:
+            for index, cell in enumerate(row):
+                while len(columns) <= index:
+                    columns.append([])
+                columns[index] += clean_lines(cell)
+    return [column for column in columns if column] + [lines for lines in plain if lines]
 
 
 # --------------------------------------------------------------------------- #
@@ -111,32 +182,47 @@ def parse_program(text):
     return (actors, match.group(1).strip()) if actors else None
 
 
+def is_target(name):
+    """高峰精确匹配；栾云平容忍 OCR 把「栾」认成奕、栗、桨之类的同形字。"""
+    return name == "高峰" or (len(name) == 3 and name.endswith("云平"))
+
+
+def normalize(name):
+    """把认错的「X云平」还原成栾云平，免得表里出现奕云平。"""
+    return "栾云平" if is_target(name) and name != "高峰" else name
+
+
 def scan(pipeline, image_path):
     """识别一张图，返回 (记录列表, 行数, 场次数)。"""
-    lines = read_lines(pipeline, image_path)
-    blocks = collect_blocks(lines)
+    streams = read_streams(pipeline, image_path)
     records = []
-    for block in blocks:
-        for text in block["rows"]:
-            parsed = parse_program(text)
-            if not parsed:
-                continue
-            actors, program = parsed
-            if not TARGETS.intersection(actors):
-                continue
-            records.append([
-                block["date"],
-                actors[0],
-                actors[1] if len(actors) > 1 else "",
-                "".join(actors[2:]),
-                program,
-                block["session"],
-                "",
-                block["venue"],
-                "",
-                "",
-            ])
-    return records, len(lines), len(blocks)
+    line_count = block_count = 0
+    for lines in streams:
+        blocks = collect_blocks(lines)
+        line_count += len(lines)
+        block_count += len(blocks)
+        for block in blocks:
+            for text in block["rows"]:
+                parsed = parse_program(text)
+                if not parsed:
+                    continue
+                actors, program = parsed
+                actors = [normalize(actor) for actor in actors]
+                if not TARGETS.intersection(actors):
+                    continue
+                records.append([
+                    block["date"],
+                    actors[0],
+                    actors[1] if len(actors) > 1 else "",
+                    "".join(actors[2:]),
+                    program,
+                    block["session"],
+                    "",
+                    block["venue"],
+                    "",
+                    "",
+                ])
+    return records, line_count, block_count
 
 
 # --------------------------------------------------------------------------- #
