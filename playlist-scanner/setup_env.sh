@@ -2,9 +2,14 @@
 # playlist-scanner 环境安装脚本（WSL / Linux + NVIDIA GPU）
 #
 # 用法：
-#   bash setup_env.sh                 # 默认装 GPU 版 paddle（CUDA 12.6 构建）
+#   bash setup_env.sh                 # 默认装 GPU 版 paddle（CUDA 12.9 构建）
 #   NO_GPU=1 bash setup_env.sh        # 只装 CPU 版
-#   PADDLE_CUDA=cu118 bash setup_env.sh
+#   PADDLE_CUDA=cu126 bash setup_env.sh   # RTX 30/40 系可换体积更小的 cu126
+#
+# 为什么默认是 cu129 而不是 cu126：
+#   cu126 的 wheel 里只有 sm_60~sm_90 的内核，RTX 50 系（Blackwell，sm_120）
+#   一执行 kernel 就报 "no kernel image is available for execution on the device"。
+#   这个错误跟驱动版本、CUDA Version 都无关，纯粹是 wheel 里没编你的架构。
 #
 # 为什么不用 `pip install -r requirements.txt`：
 #   paddleocr 依赖 paddlex，paddlex 声明的依赖名是 CPU 版 paddlepaddle，
@@ -14,7 +19,7 @@
 set -euo pipefail
 
 VENV_DIR="${VENV_DIR:-$HOME/venvs/playlist-scanner}"
-PADDLE_CUDA="${PADDLE_CUDA:-cu126}"
+PADDLE_CUDA="${PADDLE_CUDA:-cu129}"
 PADDLE_VER="${PADDLE_VER:-3.3.0}"
 OCR_VER="${OCR_VER:-3.7.2}"
 PY="${PY:-python3}"
@@ -84,17 +89,27 @@ else
 fi
 
 echo "==> 校验"
-python - <<'PY'
+PADDLE_CUDA="$PADDLE_CUDA" python - <<'PY'
+import os
 import paddle
+
 print("paddle 版本 :", paddle.__version__)
 print("是否 GPU 版 :", paddle.is_compiled_with_cuda())
-if paddle.is_compiled_with_cuda():
-    try:
-        print("可用显卡数 :", paddle.device.cuda.device_count())
-    except Exception as e:
-        print("显卡数量读取失败:", e)
-else:
+if not paddle.is_compiled_with_cuda():
     print("⚠️  当前是 CPU 版。若期望 GPU，请检查 PADDLE_CUDA 与驱动是否匹配。")
+    raise SystemExit(0)
+
+print("可用显卡数 :", paddle.device.cuda.device_count())
+try:
+    print("显卡型号   :", paddle.device.cuda.get_device_name(0))
+    major, minor = paddle.device.cuda.get_device_capability(0)
+    print(f"计算能力   : sm_{major}{minor}")
+    # sm_100 / sm_120 是 Blackwell（RTX 50 / B200），cu126 的 wheel 不含这些内核
+    if major >= 10 and os.environ.get("PADDLE_CUDA") not in ("cu129", "cu130"):
+        print(f"⚠️  这张卡是 sm_{major}{minor}，但装的是 {os.environ.get('PADDLE_CUDA')} 构建，")
+        print("   运行时会报 no kernel image is available。重装：PADDLE_CUDA=cu129 bash setup_env.sh")
+except Exception as e:
+    print("显卡信息读取失败:", e)
 PY
 
 cat <<EOF

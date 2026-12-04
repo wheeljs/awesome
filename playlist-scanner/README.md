@@ -15,7 +15,11 @@ bash setup_env.sh
 建好 venv（默认 `~/venvs/playlist-scanner`），按「先装 paddleocr → 卸掉被拖入的 CPU 版 paddle → 再装 GPU 版」的顺序安装，
 最后打印 `是否 GPU 版 : True` 和 `PaddleOCRVL 可用` 才算成功。
 
-变体：`NO_GPU=1` 装 CPU 版，`PADDLE_CUDA=cu118` 换 CUDA 11.8 构建。
+变体：`NO_GPU=1` 装 CPU 版，`PADDLE_CUDA=cu126` 换 CUDA 12.6 构建（RTX 30/40 系）。
+
+**RTX 50 系（Blackwell）必须用 cu129**，这是默认值。用 cu126 会在推理时报
+`CUDA error: no kernel image is available for execution on the device`——驱动、CUDA Version 都正常，
+只是 cu126 的 wheel 里只编了 sm_60~sm_90，没有 sm_120 的内核。
 
 如果手动装过依赖、遇到 `DependencyError: PaddleOCR-VL-1.6 requires additional dependencies`，
 是 `paddlex` 的可选依赖没装，补一条（务必带版本号，别让它顺带升级 paddleocr）：
@@ -28,6 +32,26 @@ python -c "import paddle; print(paddle.is_compiled_with_cuda())"   # 必须仍�
 如果这一步报 `Could not find a version that satisfies the requirement scikit-learn ... (from versions: none)`，
 是 pip 的默认源被指到了 paddle 私有源（那个源没有第三方包）。先 `pip config unset global.index-url`，
 再用上面的 `-i` 指定 PyPI 镜像。
+
+### 报 `no kernel image is available for execution on the device`
+
+先确认显卡架构：
+
+```bash
+nvidia-smi --query-gpu=name,compute_cap --format=csv
+```
+
+`12.0` 就是 RTX 50 系（sm_120），必须换 cu129 的 wheel：
+
+```bash
+source ~/venvs/playlist-scanner/bin/activate
+pip uninstall -y paddlepaddle paddlepaddle-gpu
+pip install paddlepaddle-gpu==3.3.0 -i https://www.paddlepaddle.org.cn/packages/stable/cu129/
+python -c "import paddle; paddle.utils.run_check()"   # 日志里应出现 GPU Compute Capability: 12.0
+```
+
+`Bucketed engine_config has no entry for resolved engine 'paddle_dynamic'` 是 paddlex 的普通提示，
+可以忽略；真正致命的是紧跟其后的 `CUDA error`。
 
 首次运行会下载版面分析模型和 0.9B 的 VLM 权重到 `~/.paddlex`，之后走缓存。
 单张图在 GPU 上大约几秒，比纯 OCR 慢，换来的是版面顺序和长文本的准确率。
@@ -81,6 +105,7 @@ python ocr_program.py --input "/mnt/c/Users/WheelJS/Desktop/节目单"
 | 现象 | 原因 |
 |---|---|
 | `没有解析出内容` | 图片路径不可读，或 VLM 没跑起来 |
+| `no kernel image is available` | paddle wheel 没编你显卡的架构，RTX 50 系要装 cu129（见上） |
 | `命中 0 条` 但场次数正常 | 演员名被识别错，或节目名没被括号包住 |
 | 场次数偏少 | 日期行被识别成不带「星期」的写法 |
 | 左右栏的节目串了 | VLM 给出的阅读顺序不对，可试着在构造参数里关掉 `merge_layout_blocks` |

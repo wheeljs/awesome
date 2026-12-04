@@ -1,6 +1,7 @@
-# Windows 与 WSL 的 paddle 源不同，本文件按 WSL/Linux + CUDA 12.6 配置。
-# 如果你的驱动只支持 CUDA 11.8，把 cu126 换成 cu118。
---extra-index-url https://www.paddlepaddle.org.cn/packages/stable/cu126/
+# 本文件按 WSL/Linux + CUDA 12.9 配置（RTX 50 系 Blackwell 必须用 cu129，
+# cu126 的 wheel 里没有 sm_120 内核，会报 no kernel image is available）。
+# RTX 30/40 系想省点体积可以把 cu129 换成 cu126。
+--extra-index-url https://www.paddlepaddle.org.cn/packages/stable/cu129/
 
 paddlepaddle-gpu==3.3.0
 paddleocr==3.7.2
