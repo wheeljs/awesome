@@ -51,7 +51,7 @@ echo "==> 当前 python：$(which python)"
 python -m pip install -U pip setuptools wheel
 
 echo "==> 安装 OCR 与 Excel 依赖（这一步会顺带拖入 CPU 版 paddle）"
-pip install "paddleocr>=3.0.0" "openpyxl>=3.1.0"
+pip install "paddleocr>=3.3.0" "openpyxl>=3.1.0"
 
 echo "==> 移除可能被拖入的 CPU 版 paddlepaddle"
 pip uninstall -y paddlepaddle >/dev/null 2>&1 || true
@@ -91,4 +91,5 @@ cat <<EOF
 EOF
 
 echo "==> 依赖复核"
-python -c "import paddleocr, openpyxl, PIL; print('paddleocr', paddleocr.__version__, '| openpyxl', openpyxl.__version__)" || true
+python -c "import paddleocr, openpyxl; print('paddleocr', paddleocr.__version__, '| openpyxl', openpyxl.__version__)" || true
+python -c "from paddleocr import PaddleOCRVL; print('PaddleOCRVL 可用')" || true

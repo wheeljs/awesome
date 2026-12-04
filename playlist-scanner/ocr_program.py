@@ -14,31 +14,32 @@ import os
 import re
 import subprocess
 import sys
-from collections import namedtuple
 from datetime import datetime
 from pathlib import Path
-
-from PIL import Image
 
 TARGETS = {"高峰", "栾云平"}          # 精确匹配，「高筱贝」「高玉凯」自然落不进来
 IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp", ".tif", ".tiff"}
 
+# 这些版面块里没有正文，跳过
+SKIP_LABELS = {"header", "footer", "number", "header_image", "footer_image", "image", "seal", "chart"}
+
 # 日期行形如「2026年11月10日（星期二）晚场」；页顶的「11月9日-11月15日」没有星期和场次，据此排除
 DATE_RE = re.compile(r"(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日")
+WEEK_RE = re.compile(r"[（(]\s*星期\s*[一二三四五六日天]\s*[)）]")
 ANCHOR_RE = re.compile(r"星期|午场|晚场")
-SESSION_RE = re.compile(r"午场|下午场")
+SESSION_RE = re.compile(r"午场|下午场")                        # 判断是否午场
+SESSION_WORD_RE = re.compile(r"下午场|晚上场|午场|晚场")         # 剥离场次字样
 VENUE_RE = re.compile(r"德云社剧场|德云社|剧场|戏院|会馆|书场")
-VENUE_TAIL = re.compile(r"(德云社剧场|德云社|剧场|戏院|会馆|书场)$")
+VENUE_TAIL = re.compile(r"(剧场|戏院|会馆|书场)$")
 
 PROGRAM_RE = re.compile(r"[《【\[]([^》】\]]+)[》】\]]")   # 节目名，兼容《》【】[]
 SEQ_RE = re.compile(r"^\s*\d{1,2}\s*[.、]")               # 行首序号「6.」
+SPLIT_SEQ = re.compile(r"(?=\d{1,2}\s*[.、])")            # 整块被缩成一行时按序号补切
 ACTOR_SEP = re.compile(r"[、，,/／]")
 SPACE_RE = re.compile(r"\s+")
 
 HEADERS = ["日期", "逗哏", "捧哏", "泥缝", "节目", "备注", "是否已有", "剧场", "", "自动生成的名称"]
 WIDTHS = [11, 9, 9, 10, 16, 6, 9, 9, 8, 24]
-
-Line = namedtuple("Line", "text x1 y1 x2 y2")
 
 
 # --------------------------------------------------------------------------- #
@@ -46,62 +47,42 @@ Line = namedtuple("Line", "text x1 y1 x2 y2")
 # --------------------------------------------------------------------------- #
 
 
-def read_boxes(ocr, image_path):
-    """识别一张图，返回 Line 列表。"""
-    res = ocr.predict(str(image_path))[0]
-    # OCRResult 是 dict 子类；个别版本要经 .json 取，且外层可能多包一层 "res"
-    data = res if isinstance(res, dict) else res.json
-    data = data.get("res", data)
-    return [
-        Line(str(text), *(float(v) for v in rect))
-        for text, rect in zip(data["rec_texts"], data["rec_boxes"])
-    ]
+def read_lines(pipeline, image_path):
+    """识别一张图，返回按阅读顺序排好的文本行。"""
+    output = pipeline.predict(str(image_path))
+    if not output:
+        raise RuntimeError(f"没有解析出内容：{image_path}")
+
+    lines = []
+    for block in output[0].json["res"]["parsing_res_list"]:
+        if block["block_label"] in SKIP_LABELS:
+            continue
+        for raw in block["block_content"].splitlines():
+            # VLM 偶尔把整段压成一行，这里按行首序号再切一次
+            lines += [part.strip() for part in SPLIT_SEQ.split(raw) if part.strip()]
+    return [SPACE_RE.sub("", line) for line in lines]     # OCR 常在「高 峰」中间插空格
 
 
 # --------------------------------------------------------------------------- #
-# 版面：切栏 -> 聚行 -> 切场次块
+# 解析
 # --------------------------------------------------------------------------- #
-
-
-def split_columns(boxes, width):
-    """在两栏文字框中心 x 的最大断裂处切分；断口不够宽就当作单栏。"""
-    centers = sorted((b.x1 + b.x2) / 2 for b in boxes)
-    gaps = [(centers[i + 1] - centers[i], i) for i in range(len(centers) - 1)]
-    gap, index = max(gaps, default=(0, 0))
-    if gap < width * 0.1:
-        return [boxes]
-    cut = (centers[index] + centers[index + 1]) / 2
-    left = [b for b in boxes if (b.x1 + b.x2) / 2 < cut]
-    right = [b for b in boxes if (b.x1 + b.x2) / 2 >= cut]
-    return [column for column in (left, right) if column]
-
-
-def group_rows(boxes):
-    """按 y 中心把框聚成行，容差取框高中位数的一半，适配不同分辨率。"""
-    heights = sorted(b.y2 - b.y1 for b in boxes)
-    tolerance = heights[len(heights) // 2] * 0.6
-    rows = []
-    for b in sorted(boxes, key=lambda b: (b.y1 + b.y2) / 2):
-        center = (b.y1 + b.y2) / 2
-        if rows and abs(center - rows[-1][0]) <= tolerance:
-            rows[-1][1].append(b)
-        else:
-            rows.append([center, [b]])
-    return [sorted(row, key=lambda b: b.x1) for _, row in rows]
 
 
 def venue_name(text):
-    """「三里屯德云社剧场」-> 「三里屯」"""
+    """从一行里抠出场地名：「三里屯德云社剧场」-> 「三里屯」。日期和场次可能混在同一行里，先剥掉。"""
+    for pattern in (DATE_RE, WEEK_RE, SESSION_WORD_RE):
+        text = pattern.sub("", text)
     match = VENUE_RE.search(text)
-    return VENUE_TAIL.sub("", text[: match.end()]) if match else ""
+    if not match:
+        return ""
+    return VENUE_TAIL.sub("", text[: match.end()].replace("德云社", ""))
 
 
-def collect_blocks(rows):
+def collect_blocks(lines):
     """日期行开启一个场次块；场地行可能在上方也可能在下方，两种版式都接住。"""
     blocks = []
     pending_venue = ""
-    for row in rows:
-        text = SPACE_RE.sub("", "".join(b.text for b in row))
+    for text in lines:
         match = DATE_RE.search(text)
         if match and ANCHOR_RE.search(text):
             blocks.append({
@@ -123,7 +104,6 @@ def collect_blocks(rows):
 
 def parse_program(text):
     """「6. 高峰、栾云平【白吃猴】」-> (['高峰', '栾云平'], '白吃猴')；不是节目行返回 None。"""
-    text = SPACE_RE.sub("", text)          # OCR 常在「高 峰」中间插空格
     match = PROGRAM_RE.search(text)
     if not match:
         return None
@@ -131,38 +111,32 @@ def parse_program(text):
     return (actors, match.group(1).strip()) if actors else None
 
 
-def scan(ocr, image_path):
-    """识别一张图，返回 (记录列表, 文本框数, 场次数)。"""
-    boxes = read_boxes(ocr, image_path)
-    if not boxes:
-        return [], 0, 0
-
-    width = Image.open(image_path).width
+def scan(pipeline, image_path):
+    """识别一张图，返回 (记录列表, 行数, 场次数)。"""
+    lines = read_lines(pipeline, image_path)
+    blocks = collect_blocks(lines)
     records = []
-    block_count = 0
-    for column in split_columns(boxes, width):
-        for block in collect_blocks(group_rows(column)):
-            block_count += 1
-            for text in block["rows"]:
-                parsed = parse_program(text)
-                if not parsed:
-                    continue
-                actors, program = parsed
-                if not TARGETS.intersection(actors):
-                    continue
-                records.append([
-                    block["date"],
-                    actors[0],
-                    actors[1] if len(actors) > 1 else "",
-                    "".join(actors[2:]),
-                    program,
-                    block["session"],
-                    "",
-                    block["venue"],
-                    "",
-                    "",
-                ])
-    return records, len(boxes), block_count
+    for block in blocks:
+        for text in block["rows"]:
+            parsed = parse_program(text)
+            if not parsed:
+                continue
+            actors, program = parsed
+            if not TARGETS.intersection(actors):
+                continue
+            records.append([
+                block["date"],
+                actors[0],
+                actors[1] if len(actors) > 1 else "",
+                "".join(actors[2:]),
+                program,
+                block["session"],
+                "",
+                block["venue"],
+                "",
+                "",
+            ])
+    return records, len(lines), len(blocks)
 
 
 # --------------------------------------------------------------------------- #
@@ -221,21 +195,14 @@ def main():
         sys.exit(f"没有找到图片：{args.input}")
     print(f"共 {len(images)} 张图片")
 
-    from paddleocr import PaddleOCR
+    from paddleocr import PaddleOCRVL
 
-    ocr = PaddleOCR(
-        device="gpu",
-        use_doc_orientation_classify=False,
-        use_doc_unwarping=False,
-        use_textline_orientation=False,
-        text_det_limit_type="max",
-        text_det_limit_side_len=2560,     # 默认 960 会把长图压小、整行黏连
-    )
+    pipeline = PaddleOCRVL(pipeline_version="v1.6", device="gpu:0")
 
     records = []
     for image in images:
-        hits, box_count, block_count = scan(ocr, image)
-        print(f"  {image.name}: {box_count} 个文本框, {block_count} 场, 命中 {len(hits)} 条")
+        hits, line_count, block_count = scan(pipeline, image)
+        print(f"  {image.name}: {line_count} 行, {block_count} 场, 命中 {len(hits)} 条")
         records += hits
 
     if not records:
