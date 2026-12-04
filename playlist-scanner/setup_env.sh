@@ -31,10 +31,22 @@ else
 fi
 
 echo "==> 创建虚拟环境：$VENV_DIR"
+if ! "$PY" -m venv --help >/dev/null 2>&1; then
+  cat <<'MSG'
+❌ 当前 Python 缺少 venv 模块（Ubuntu 24.04 默认不装）。
+   先执行下面两行，再重新运行本脚本：
+
+     sudo apt update && sudo apt install -y python3-venv python3-full
+     bash setup_env.sh
+MSG
+  exit 1
+fi
 mkdir -p "$(dirname "$VENV_DIR")"
 "$PY" -m venv "$VENV_DIR"
 # shellcheck disable=SC1091
 source "$VENV_DIR/bin/activate"
+
+echo "==> 当前 python：$(which python)"
 
 python -m pip install -U pip setuptools wheel
 
@@ -72,11 +84,17 @@ cat <<EOF
 
 ✅ 安装完成。
 
-使用：
+使用（每次新开终端都要先激活）：
   source $VENV_DIR/bin/activate
   cd $HERE
   python ocr_program.py --input "<图片目录或文件>"
 
 自测（不依赖 GPU / 模型，验证解析链路）：
   python ocr_program.py --selftest
+
+环境自检（排查 ModuleNotFoundError 就先跑这个）：
+  python ocr_program.py --doctor
 EOF
+
+echo "==> 依赖安装结果复核"
+python "$HERE/ocr_program.py" --doctor || true

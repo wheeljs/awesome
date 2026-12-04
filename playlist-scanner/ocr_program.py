@@ -689,7 +689,13 @@ def run(args: argparse.Namespace) -> int:
             images = images[: args.limit]
         print(f"🖼  待处理 {len(images)} 张图片")
 
-        engine = OcrEngine(use_gpu=not args.cpu)
+        try:
+            engine = OcrEngine(use_gpu=not args.cpu)
+        except ModuleNotFoundError as e:
+            print(f"❌ 缺少依赖模块：{e.name}")
+            print("   先看环境：python ocr_program.py --doctor")
+            print("   确需安装：bash setup_env.sh（装完要在同一个 shell 里 activate）")
+            return 3
         if args.dump_raw:
             raw_dir.mkdir(parents=True, exist_ok=True)
         if args.draw:
@@ -934,6 +940,65 @@ def selftest() -> int:
     return 0 if ok else 1
 
 
+REQUIRED_MODULES = ("numpy", "cv2", "openpyxl", "paddle", "paddleocr")
+
+
+def _module_status(name: str) -> tuple[bool, str]:
+    try:
+        mod = __import__(name)
+    except Exception as e:                     # 未安装 / 装坏了
+        return False, f"❌ 不可用（{type(e).__name__}）"
+    return True, f"✅ {getattr(mod, '__version__', '已安装')}"
+
+
+def doctor() -> int:
+    """环境自检：先搞清楚「跑脚本的到底是哪个 Python」。"""
+    print("=" * 68)
+    print("playlist-scanner 环境自检")
+    print("=" * 68)
+    print(f"python 版本 : {sys.version.split()[0]}")
+    print(f"python 路径 : {sys.executable}")
+    venv = os.environ.get("VIRTUAL_ENV")
+    print(f"虚拟环境    : {venv or '（未激活）'}")
+    print(f"工作目录    : {Path.cwd()}")
+    print("-" * 68)
+
+    missing: list[str] = []
+    for name in REQUIRED_MODULES:
+        ok, desc = _module_status(name)
+        print(f"{name:<12}: {desc}")
+        if not ok and name in ("paddle", "paddleocr", "openpyxl"):
+            missing.append(name)
+
+    print("-" * 68)
+    try:
+        import paddle
+
+        has_cuda = bool(paddle.is_compiled_with_cuda())
+        print(f"{'GPU 可用':<12}: {has_cuda}")
+        if has_cuda:
+            try:
+                print(f"{'显卡数量':<12}: {paddle.device.cuda.device_count()}")
+            except Exception:
+                pass
+    except Exception:
+        print(f"{'GPU 可用':<12}: 无法判断（paddle 未安装）")
+
+    print("=" * 68)
+    if missing:
+        print(f"❌ 缺少依赖：{', '.join(missing)}")
+        print()
+        print("按顺序排查：")
+        print("  1) 装依赖          : bash setup_env.sh")
+        print("  2) 激活虚拟环境    : source ~/venvs/playlist-scanner/bin/activate")
+        print("  3) 确认指向 venv   : which python   # 应包含 venvs/playlist-scanner")
+        print("  4) 再跑一次自检    : python ocr_program.py --doctor")
+        return 3
+
+    print("✅ 依赖齐全，可以直接跑：python ocr_program.py --input <图片目录>")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description="德云社节目单 OCR 扫描器：提取含「高峰」「栾云平」的节目并汇总为 Excel",
@@ -951,6 +1016,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--single-column", action="store_true", help="强制按单栏处理（不做左右切分）")
     p.add_argument("--debug", action="store_true", help="打印每行解析细节")
     p.add_argument("--selftest", action="store_true", help="运行内置自测（不依赖 paddle）")
+    p.add_argument("--doctor", action="store_true", help="环境自检：看用的是哪个 Python、依赖是否齐全")
     return p
 
 
@@ -958,6 +1024,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if args.selftest:
         return selftest()
+    if args.doctor:
+        return doctor()
     try:
         return run(args)
     except KeyboardInterrupt:
