@@ -88,13 +88,7 @@ cat <<EOF
   source $VENV_DIR/bin/activate
   cd $HERE
   python ocr_program.py --input "<图片目录或文件>"
-
-自测（不依赖 GPU / 模型，验证解析链路）：
-  python ocr_program.py --selftest
-
-环境自检（排查 ModuleNotFoundError 就先跑这个）：
-  python ocr_program.py --doctor
 EOF
 
-echo "==> 依赖安装结果复核"
-python "$HERE/ocr_program.py" --doctor || true
+echo "==> 依赖复核"
+python -c "import paddleocr, openpyxl, PIL; print('paddleocr', paddleocr.__version__, '| openpyxl', openpyxl.__version__)" || true

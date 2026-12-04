@@ -5,6 +5,7 @@
 paddlepaddle-gpu==3.3.0
 paddleocr>=3.0.0
 openpyxl>=3.1.0
+pillow>=10.0.0
 
 # 说明：paddleocr 依赖 paddlex，而 paddlex 声明的依赖名是 CPU 版 paddlepaddle，
 # 所以直接 `pip install -r requirements.txt` 有可能把 CPU 版一起装进来并覆盖 GPU 版。
