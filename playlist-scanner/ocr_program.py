@@ -347,20 +347,46 @@ def parse_program_line(text: str) -> tuple[list[str], str] | None:
     return actors, program
 
 
+def diagnose(st: dict, n_boxes: int) -> list[str]:
+    """0 命中时从结构层面给出判断，避免只看到「没有结果」无从下手。"""
+    if n_boxes == 0:
+        return ["❌ 没有识别出任何文本框，OCR 可能没真正执行"]
+    if st.get("rows", 0) <= 3:
+        return [f"⚠️  只切出 {st['rows']} 行，可能整页被识别成一个框（检测阶段异常），"
+                "建议降低图片尺寸或换 PP-OCRv5_server_det"]
+    if st.get("blocks", 0) == 0:
+        return ["⚠️  没找到场次块：日期行没有被识别为锚点。",
+                "   用 --dump-raw 看 output/raw/*.json 里的原始文本，确认日期行的实际写法"]
+    if st.get("parsed_rows", 0) == 0:
+        return ["⚠️  场次块已切出，但没有一行能解析成节目（演员/节目名结构不符）。",
+                "   加 --debug 可看到每一行被忽略的原因"]
+    if st.get("matched_rows", 0) == 0:
+        return ["⚠️  节目行解析成功，但没有匹配到目标演员：多半是姓名被识别错了。",
+                "   加 --debug 查看解析出的演员名，必要时扩充 canon_actor 的容错表"]
+    return []
+
+
 def scan_page(boxes: Sequence[Box], img_w: float, source: str = "<mem>",
               debug: bool = False, img_h: float = 0.0,
-              single_column: bool = False) -> tuple[list[Hit], list[str]]:
+              single_column: bool = False,
+              stats: dict | None = None) -> tuple[list[Hit], list[str]]:
     """一张图 -> 命中列表 + 告警列表。"""
     hits: list[Hit] = []
     warns: list[str] = []
+    st = stats if stats is not None else {}
+    st.update({"columns": 0, "rows": 0, "blocks": 0, "program_rows": 0,
+               "parsed_rows": 0, "matched_rows": 0})
 
     columns = [list(boxes)] if single_column else split_columns(boxes, img_w, img_h, warns)
+    st["columns"] = len(columns)
     for col in columns:
         rows = group_rows(col)
+        st["rows"] += len(rows)
         for block in collect_blocks(rows, warns, source):
             if not block.date:
                 warns.append(f"[{source}] 场次块缺少有效日期，已跳过（场地={block.venue}）")
                 continue
+            st["blocks"] += 1
 
             pending: list[Box] = []
             pending_text = ""
@@ -369,6 +395,7 @@ def scan_page(boxes: Sequence[Box], img_w: float, source: str = "<mem>",
                 text = row_text(row)
                 if not text:
                     continue
+                st["program_rows"] += 1
 
                 # 折行续接：把上一段待续文本和当前行拼起来再解析
                 parsed = parse_program_line(pending_text + text)
@@ -390,6 +417,7 @@ def scan_page(boxes: Sequence[Box], img_w: float, source: str = "<mem>",
                     continue
 
                 actors, program = parsed
+                st["parsed_rows"] += 1
                 seq = ""
                 head = norm("".join(b.text for b in row))
                 sm = re.match(r"^([0-9]{1,2})", head)
@@ -400,6 +428,7 @@ def scan_page(boxes: Sequence[Box], img_w: float, source: str = "<mem>",
                 matched = [canon_actor(a) for a in actors]
                 if not any(m in TARGET_ACTORS for m in matched):
                     continue
+                st["matched_rows"] += 1
 
                 warn = ""
                 if score < 0.9:
@@ -465,6 +494,18 @@ class OcrEngine:
 
         if self.major >= 3:
             attempts = [
+                dict(
+                    device=device,
+                    use_doc_orientation_classify=False,
+                    use_doc_unwarping=False,
+                    use_textline_orientation=True,
+                    text_detection_model_name="PP-OCRv5_server_det",
+                    text_recognition_model_name="PP-OCRv5_server_rec",
+                    # 关键：默认会把长边压到 736，本类节目单 1200x2764 压完文字只剩 6~8px，
+                    # 整行会黏连成一片。这里放宽到 2560，基本保持原分辨率。
+                    text_det_limit_type="max",
+                    text_det_limit_side_len=2560,
+                ),
                 dict(
                     device=device,
                     use_doc_orientation_classify=False,
@@ -712,11 +753,16 @@ def run(args: argparse.Namespace) -> int:
                                    ensure_ascii=False, indent=1),
                         encoding="utf-8",
                     )
+                st: dict = {}
                 hits, warns = scan_page(boxes, w, img.name, debug=args.debug,
-                                        img_h=h, single_column=args.single_column)
+                                        img_h=h, single_column=args.single_column, stats=st)
                 all_hits.extend(hits)
                 errors.extend(warns)
-                print(f"    命中 {len(hits)} 条")
+                print(f"    文本框 {len(boxes)} | 分栏 {st['columns']} | 行 {st['rows']} | "
+                      f"场次块 {st['blocks']} | 解析 {st['parsed_rows']}/{st['program_rows']} | "
+                      f"命中 {len(hits)}")
+                for tip in diagnose(st, len(boxes)):
+                    print("    " + tip)
                 if args.draw and hits:
                     draw_hits(img, boxes, hits, draw_dir / f"{img.stem}_hit.png")
             except Exception as e:
