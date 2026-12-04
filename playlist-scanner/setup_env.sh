@@ -16,12 +16,28 @@ set -euo pipefail
 VENV_DIR="${VENV_DIR:-$HOME/venvs/playlist-scanner}"
 PADDLE_CUDA="${PADDLE_CUDA:-cu126}"
 PADDLE_VER="${PADDLE_VER:-3.3.0}"
+OCR_VER="${OCR_VER:-3.7.2}"
 PY="${PY:-python3}"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 echo "==> 检查 Python"
 "$PY" --version
 "$PY" -c 'import sys; assert sys.version_info[:2] >= (3, 9), "需要 Python 3.9 及以上"'
+
+echo "==> 检查 pip 默认源"
+PIP_INDEX="$(pip config get global.index-url 2>/dev/null || true)"
+case "$PIP_INDEX" in
+  *paddlepaddle.org.cn*)
+    cat <<'MSG'
+❌ pip 的默认源指向了 paddle 私有源，那个源里没有 scikit-learn 等第三方包，
+   安装 paddlex[ocr] 会报 "from versions: none"。先执行：
+
+     pip config unset global.index-url
+     bash setup_env.sh
+MSG
+    exit 1
+    ;;
+esac
 
 echo "==> 检查显卡驱动"
 if command -v nvidia-smi >/dev/null 2>&1; then
@@ -51,13 +67,8 @@ echo "==> 当前 python：$(which python)"
 python -m pip install -U pip setuptools wheel
 
 echo "==> 安装 OCR 与 Excel 依赖（这一步会顺带拖入 CPU 版 paddle）"
-pip install "paddleocr>=3.3.0" "openpyxl>=3.1.0"
-
-echo "==> 补齐 PaddleOCR-VL 需要的附加依赖"
-# 不加这一步，PaddleOCRVL 会抛 DependencyError: 需要 paddlex[ocr]
-PADDLEX_VER="$(python -c 'import paddlex; print(paddlex.__version__)')"
-echo "    当前 paddlex ${PADDLEX_VER}"
-pip install "paddlex[ocr]==${PADDLEX_VER}"
+# paddlex[ocr] 是 PaddleOCR-VL 必需的附加依赖（scikit-learn 等），漏装会抛 DependencyError
+pip install "paddleocr==${OCR_VER}" "paddlex[ocr]==${OCR_VER}" "openpyxl>=3.1.0"
 
 echo "==> 移除可能被拖入的 CPU 版 paddlepaddle"
 pip uninstall -y paddlepaddle >/dev/null 2>&1 || true

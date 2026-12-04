@@ -21,9 +21,13 @@ bash setup_env.sh
 是 `paddlex` 的可选依赖没装，补一条（务必带版本号，别让它顺带升级 paddleocr）：
 
 ```bash
-pip install "paddlex[ocr]==$(python -c 'import paddlex; print(paddlex.__version__)')"
+pip install "paddleocr==3.7.2" "paddlex[ocr]==3.7.2" openpyxl -i https://pypi.tuna.tsinghua.edu.cn/simple
 python -c "import paddle; print(paddle.is_compiled_with_cuda())"   # 必须仍是 True
 ```
+
+如果这一步报 `Could not find a version that satisfies the requirement scikit-learn ... (from versions: none)`，
+是 pip 的默认源被指到了 paddle 私有源（那个源没有第三方包）。先 `pip config unset global.index-url`，
+再用上面的 `-i` 指定 PyPI 镜像。
 
 首次运行会下载版面分析模型和 0.9B 的 VLM 权重到 `~/.paddlex`，之后走缓存。
 单张图在 GPU 上大约几秒，比纯 OCR 慢，换来的是版面顺序和长文本的准确率。
