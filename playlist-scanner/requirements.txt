@@ -1,0 +1,15 @@
+# 装两步就够：先飞桨框架，再 paddleocr。
+#
+# 1. paddlepaddle-gpu 必须从 paddle 官方源装（PyPI 上的 paddlepaddle-gpu 停在 2.6.2）。
+#    RTX 50 系（Blackwell，sm_120）必须用 cu129：cu126 的 wheel 里只编了 sm_60~sm_90，
+#    跑起来会报 "no kernel image is available for execution on the device"。
+#    RTX 30/40 系想省体积可以把 cu129 换成 cu126。
+# 2. paddleocr 用 [all] 依赖组，覆盖 PaddleOCR-VL 需要的文档解析能力。
+#
+# paddleocr 和 paddlex 都不再依赖 CPU 版 paddlepaddle，所以不会再出现
+# 「装完 OCR，GPU 版被 CPU 版覆盖」——以前 setup_env.sh 规避的那个坑已经不存在了。
+--extra-index-url https://www.paddlepaddle.org.cn/packages/stable/cu129/
+
+paddlepaddle-gpu==3.3.0
+paddleocr[all]>=3.8.0,<3.9.0
+openpyxl>=3.1.0

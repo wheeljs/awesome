@@ -1,0 +1,8 @@
+output/
+input/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
