@@ -411,12 +411,39 @@ def parse_items(text: str) -> list[Item]:
     return items
 
 
+def _column_penalty(column: Sequence[Item]) -> int:
+    """一栏里的序号有多不自洽：重复算 2 分，逆序算 1 分，序号缺失不计。
+
+    序号只是用来「验证切分对不对」的信号，不能直接拿它做切分依据——
+    OCR 最容易认错的就是序号（右栏第 1 条的「1」曾被认成「7」，
+    于是序号 7 出现两次，按序号分组会把左栏第 7 条挤到右栏去）。
+
+    Args:
+        column: 一栏的节目条目。
+
+    Returns:
+        惩罚分，越小说明这一栏的序号越自洽。
+    """
+    seqs = [item.seq for item in column if item.seq is not None]
+    if not seqs:
+        return 0
+    duplicates = len(seqs) - len(set(seqs))
+    inversions = sum(1 for prev, curr in zip(seqs, seqs[1:]) if prev > curr)
+    return duplicates * 2 + inversions
+
+
 def assign_columns(items: Sequence[Item], slots: int, warn: Any) -> list[list[Item]]:
     """把合并单元格里的节目分到左右栏。
 
-    合并单元格里两栏是交错排列的：左1 右1 左2 右2 …，也有左1..左6 再右1..右6 的。
-    两种排法按序号分组都能还原：同一序号的第一条归左栏，第二条归右栏。
-    序号缺失或分组大小异常时退回「按出现顺序轮转」，并告警。
+    合并单元格里两栏有两种排法：
+        交错     左1 右1 左2 右2 …        → 按位置奇偶切
+        先左后右 左1..左6 再 右1..右6      → 按前后对半切
+
+    **不用序号直接分组**：序号是 OCR 最容易认错的部分，一旦认错就会把
+    左栏的条目挤到右栏（表现为「某天多了场没有的节目、另一天少了一场」）。
+    改成把两种位置切法都算一遍，选「每栏序号最自洽」的那个——
+    位置是版面给的硬信息，序号只当验证信号。
+    序号全缺失时两种切法等价，退回交错（与旧行为一致）。
 
     Args:
         items: 合并单元格里的节目条目。
@@ -429,6 +456,29 @@ def assign_columns(items: Sequence[Item], slots: int, warn: Any) -> list[list[It
     if slots <= 1:
         return [list(items)]
 
+    if slots == 2:
+        half = (len(items) + 1) // 2
+        candidates = {
+            "交错": [list(items[0::2]), list(items[1::2])],
+            "先左后右": [list(items[:half]), list(items[half:])],
+        }
+        penalties = {
+            name: sum(_column_penalty(column) for column in columns)
+            for name, columns in candidates.items()
+        }
+        # 惩罚分相同时取交错：与旧的「按出现顺序轮转」行为一致
+        name = min(penalties, key=lambda key: (penalties[key], key != "交错"))
+        columns = candidates[name]
+
+        best = penalties[name]
+        if best:
+            warn(
+                f"合并单元格按位置「{name}」切分后序号仍有 {best} 处不自洽"
+                f"（{len(items)} 条），序号可能被识别错，请核对左右栏"
+            )
+        return columns
+
+    # 栏目数不是 2 的版面极少见，保留原有的序号分组逻辑
     groups: dict[int | None, list[Item]] = {}
     for item in items:
         groups.setdefault(item.seq, []).append(item)
@@ -436,14 +486,10 @@ def assign_columns(items: Sequence[Item], slots: int, warn: Any) -> list[list[It
     healthy = None not in groups and all(len(group) <= slots for group in groups.values())
     if not healthy:
         warn(f"合并单元格里序号不完整（{len(items)} 条），按出现顺序轮转分栏，结果可能串栏")
-        columns: list[list[Item]] = [[] for _ in range(slots)]
+        columns = [[] for _ in range(slots)]
         for index, item in enumerate(items):
             columns[index % slots].append(item)
         return columns
-
-    if slots == 2 and any(len(group) != 2 for group in groups.values()):
-        # 不改分栏规则（同序号先左后右），但提示人工核对：某一栏可能整条缺失
-        warn(f"合并单元格里有序号只出现 1 次（{len(items)} 条 / {len(groups)} 个序号），请核对左右栏是否缺条")
 
     columns = [[] for _ in range(slots)]
     for group in groups.values():          # dict 保序，组的顺序即首次出现顺序
